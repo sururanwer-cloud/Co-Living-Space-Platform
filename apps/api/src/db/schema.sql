@@ -1,0 +1,104 @@
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(120) NOT NULL,
+  email VARCHAR(160) UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  role VARCHAR(20) NOT NULL CHECK (role IN ('tenant', 'owner', 'admin')),
+  phone VARCHAR(30),
+  gender VARCHAR(20) CHECK (gender IN ('male', 'female', 'other')),
+  occupation VARCHAR(40),
+  bio TEXT,
+  verification_status VARCHAR(20) NOT NULL DEFAULT 'unverified'
+    CHECK (verification_status IN ('unverified', 'pending', 'verified', 'rejected')),
+  id_document_url TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS roommate_preferences (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  budget_min INTEGER NOT NULL DEFAULT 150,
+  budget_max INTEGER NOT NULL DEFAULT 600,
+  preferred_city VARCHAR(100),
+  preferred_room_type VARCHAR(20) NOT NULL DEFAULT 'any'
+    CHECK (preferred_room_type IN ('shared', 'private', 'any')),
+  gender_preference VARCHAR(20) NOT NULL DEFAULT 'any'
+    CHECK (gender_preference IN ('male', 'female', 'any')),
+  sleep_schedule VARCHAR(20) NOT NULL DEFAULT 'flexible'
+    CHECK (sleep_schedule IN ('early_bird', 'night_owl', 'flexible')),
+  cleanliness_level INTEGER NOT NULL DEFAULT 3
+    CHECK (cleanliness_level BETWEEN 1 AND 5),
+  smoking BOOLEAN NOT NULL DEFAULT FALSE,
+  pets BOOLEAN NOT NULL DEFAULT FALSE,
+  work_from_home BOOLEAN NOT NULL DEFAULT FALSE,
+  guests_policy VARCHAR(20) NOT NULL DEFAULT 'occasional'
+    CHECK (guests_policy IN ('rarely', 'occasional', 'often')),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS properties (
+  id SERIAL PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name VARCHAR(160) NOT NULL,
+  description TEXT,
+  address TEXT NOT NULL,
+  city VARCHAR(100) NOT NULL,
+  gender_preference VARCHAR(20) NOT NULL DEFAULT 'coed'
+    CHECK (gender_preference IN ('male', 'female', 'coed')),
+  house_rules TEXT,
+  approval_status VARCHAR(20) NOT NULL DEFAULT 'pending'
+    CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS rooms (
+  id SERIAL PRIMARY KEY,
+  property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  title VARCHAR(120) NOT NULL,
+  room_type VARCHAR(20) NOT NULL CHECK (room_type IN ('shared', 'private')),
+  rent_monthly INTEGER NOT NULL CHECK (rent_monthly > 0),
+  deposit_amount INTEGER NOT NULL DEFAULT 0 CHECK (deposit_amount >= 0),
+  capacity INTEGER NOT NULL DEFAULT 1 CHECK (capacity > 0),
+  occupied_count INTEGER NOT NULL DEFAULT 0 CHECK (occupied_count >= 0),
+  available_from DATE NOT NULL DEFAULT CURRENT_DATE,
+  is_available BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS amenities (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(80) UNIQUE NOT NULL,
+  category VARCHAR(40) NOT NULL DEFAULT 'essentials'
+);
+
+CREATE TABLE IF NOT EXISTS property_amenities (
+  property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  amenity_id INTEGER NOT NULL REFERENCES amenities(id) ON DELETE CASCADE,
+  PRIMARY KEY (property_id, amenity_id)
+);
+
+CREATE TABLE IF NOT EXISTS bookings (
+  id SERIAL PRIMARY KEY,
+  room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+  tenant_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  move_in_date DATE NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+  message TEXT,
+  owner_notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS complaints (
+  id SERIAL PRIMARY KEY,
+  reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL,
+  subject VARCHAR(160) NOT NULL,
+  description TEXT NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'in_review', 'resolved')),
+  admin_notes TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
