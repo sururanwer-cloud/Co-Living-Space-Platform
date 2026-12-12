@@ -1,0 +1,189 @@
+import { Router } from "express";
+import pool from "../db/pool.js";
+import { authenticate, authorize } from "../middleware/auth.js";
+
+const router = Router();
+
+router.post("/", authenticate, authorize("tenant"), async (req, res, next) => {
+  try {
+    const { room_id, move_in_date, message = "" } = req.body;
+    if (!room_id || !move_in_date) {
+      return res.status(400).json({ message: "Room and move-in date are required" });
+    }
+
+    const roomRes = await pool.query(
+      `SELECT r.*, p.approval_status
+       FROM rooms r
+       JOIN properties p ON p.id = r.property_id
+       WHERE r.id = $1`,
+      [room_id]
+    );
+    const room = roomRes.rows[0];
+    if (!room || room.approval_status !== "approved") {
+      return res.status(404).json({ message: "Available room not found" });
+    }
+    if (!room.is_available || room.occupied_count >= room.capacity) {
+      return res.status(400).json({ message: "This room is currently full" });
+    }
+
+    const dup = await pool.query(
+      `SELECT id FROM bookings
+       WHERE room_id = $1 AND tenant_id = $2 AND status IN ('pending', 'approved')`,
+      [room_id, req.user.id]
+    );
+    if (dup.rows.length > 0) {
+      return res.status(409).json({ message: "You already have an active or pending booking for this room" });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO bookings (room_id, tenant_id, move_in_date, message)
+       VALUES ($1, $2, $3::date, $4)
+       RETURNING *`,
+      [room_id, req.user.id, move_in_date, message.trim()]
+    );
+
+    return res.status(201).json({ booking: result.rows[0] });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get("/me", authenticate, authorize("tenant"), async (req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT b.*,
+              r.title AS room_title,
+              r.room_type,
+              r.rent_monthly,
+              r.deposit_amount,
+              p.id AS property_id,
+              p.name AS property_name,
+              p.city AS property_city,
+              p.address AS property_address
+       FROM bookings b
+       JOIN rooms r ON r.id = b.room_id
+       JOIN properties p ON p.id = r.property_id
+       WHERE b.tenant_id = $1
+       ORDER BY b.created_at DESC`,
+      [req.user.id]
+    );
+    return res.json({ bookings: result.rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get("/owner", authenticate, authorize("owner", "admin"), async (req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT b.*,
+              r.title AS room_title,
+              r.room_type,
+              r.rent_monthly,
+              p.id AS property_id,
+              p.name AS property_name,
+              u.name AS tenant_name,
+              u.email AS tenant_email,
+              u.phone AS tenant_phone,
+              u.occupation AS tenant_occupation,
+              u.verification_status AS tenant_verification
+       FROM bookings b
+       JOIN rooms r ON r.id = b.room_id
+       JOIN properties p ON p.id = r.property_id
+       JOIN users u ON u.id = b.tenant_id
+       WHERE p.owner_id = $1
+       ORDER BY b.created_at DESC`,
+      [req.user.id]
+    );
+    return res.json({ bookings: result.rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch("/:id/status", authenticate, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const { status, owner_notes = "" } = req.body;
+    if (!["approved", "rejected", "cancelled"].includes(status)) {
+      return res.status(400).json({ message: "Invalid booking status" });
+    }
+
+    await client.query("BEGIN");
+
+    const bookingRes = await client.query(
+      `SELECT b.*, r.capacity, r.occupied_count, p.owner_id
+       FROM bookings b
+       JOIN rooms r ON r.id = b.room_id
+       JOIN properties p ON p.id = r.property_id
+       WHERE b.id = $1
+       FOR UPDATE OF b, r`,
+      [req.params.id]
+    );
+
+    const booking = bookingRes.rows[0];
+    if (!booking) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ message: "Booking not found" });
+    }
+
+    if (status === "cancelled") {
+      if (booking.tenant_id !== req.user.id && req.user.role !== "admin") {
+        await client.query("ROLLBACK");
+        return res.status(403).json({ message: "Only the tenant can cancel this booking" });
+      }
+      if (booking.status === "approved") {
+        await client.query(
+          `UPDATE rooms
+           SET occupied_count = GREATEST(0, occupied_count - 1),
+               is_available = TRUE
+           WHERE id = $1`,
+          [booking.room_id]
+        );
+      }
+    } else {
+      if (booking.owner_id !== req.user.id && req.user.role !== "admin") {
+        await client.query("ROLLBACK");
+        return res.status(403).json({ message: "Only the property owner can update this booking" });
+      }
+      if (booking.status !== "pending") {
+        await client.query("ROLLBACK");
+        return res.status(400).json({ message: "Only pending bookings can be approved or rejected" });
+      }
+      if (status === "approved") {
+        if (booking.occupied_count >= booking.capacity) {
+          await client.query("ROLLBACK");
+          return res.status(400).json({ message: "Room is already at full capacity" });
+        }
+        const newOccupied = booking.occupied_count + 1;
+        await client.query(
+          `UPDATE rooms
+           SET occupied_count = $1,
+               is_available = ($1 < capacity)
+           WHERE id = $2`,
+          [newOccupied, booking.room_id]
+        );
+      }
+    }
+
+    const updated = await client.query(
+      `UPDATE bookings
+       SET status = $1,
+           owner_notes = COALESCE(NULLIF($2, ''), owner_notes),
+           updated_at = NOW()
+       WHERE id = $3
+       RETURNING *`,
+      [status, owner_notes, req.params.id]
+    );
+
+    await client.query("COMMIT");
+    return res.json({ booking: updated.rows[0] });
+  } catch (err) {
+    await client.query("ROLLBACK");
+    return next(err);
+  } finally {
+    client.release();
+  }
+});
+
+export default router;
